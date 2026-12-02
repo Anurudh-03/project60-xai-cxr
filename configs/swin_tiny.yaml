@@ -1,0 +1,12 @@
+run_name: swin_tiny
+timm_name: swin_tiny_patch4_window7_224
+lr: 5.0e-5
+weight_decay: 0.05
+batch_size: 48
+epochs: 6
+train_fraction: 1.0
+img_size: 224
+seed: 42
+label_smoothing: 0.05
+warmup_steps: 300
+patience: 2

@@ -1,0 +1,19 @@
+# Path profiles for Project 60.
+# Select profile via P60_PROFILE environment variable ("local" or "kaggle").
+# Note: Kaggle input folders below are placeholders; update them after Step 1.1.
+
+local:
+  nih_raw: data/raw/nih
+  vin_raw: data/raw/vinbigdata
+  nih_224: data/processed/nih_224
+  vin_224: data/processed/vin_224
+  work_dir: work
+  results_dir: results
+
+kaggle:
+  nih_raw: /kaggle/input/PLACEHOLDER_NIH_RAW
+  vin_raw: /kaggle/input/PLACEHOLDER_VIN_RAW
+  nih_224: /kaggle/input/PLACEHOLDER_NIH_224
+  vin_224: /kaggle/input/PLACEHOLDER_VIN_224
+  work_dir: /kaggle/working/work
+  results_dir: /kaggle/working/results

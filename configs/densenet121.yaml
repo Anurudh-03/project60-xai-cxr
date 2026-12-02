@@ -1,0 +1,12 @@
+run_name: densenet121
+timm_name: densenet121
+lr: 1.0e-4
+weight_decay: 1.0e-4
+batch_size: 64
+epochs: 8
+train_fraction: 1.0
+img_size: 224
+seed: 42
+label_smoothing: 0.05
+warmup_steps: 300
+patience: 2

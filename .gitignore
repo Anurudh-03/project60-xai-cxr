@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project 60
+results/*
+!results/.gitkeep
+*.npy
+*.pt
+*.pth
+*.csv.gz
+__pycache__
+.venv
+.ipynb_checkpoints
+
