@@ -11,8 +11,8 @@ local:
   results_dir: results
 
 kaggle:
-  nih_raw: /kaggle/input/PLACEHOLDER_NIH_RAW
-  vin_raw: /kaggle/input/PLACEHOLDER_VIN_RAW
+  nih_raw: /kaggle/input/datasets/nih-chest-xrays/data
+  vin_raw: /kaggle/input/datasets/xhlulu/vinbigdata-chest-xray-resized-png-256x256
   nih_224: /kaggle/input/PLACEHOLDER_NIH_224
   vin_224: /kaggle/input/PLACEHOLDER_VIN_224
   work_dir: /kaggle/working/work

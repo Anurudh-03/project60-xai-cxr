@@ -150,10 +150,10 @@ def _score_dataset(info: dict[str, Any]) -> tuple[int, int]:
             nih_score += 3
 
     name_lower = info["name"].lower()
-    if "nih" in name_lower or "chest-xray" in name_lower:
-        nih_score += 1
     if "vin" in name_lower or "vinbig" in name_lower:
-        vin_score += 1
+        vin_score += 2
+    elif "nih" in name_lower or "chest-xray" in name_lower:
+        nih_score += 1
 
     return nih_score, vin_score
 
@@ -255,7 +255,7 @@ def _format_nih_section(info: dict[str, Any] | None) -> list[str]:
 
     lines.append("\n--- NIH Image Organisation & PNG Count ---")
     png_files = [p for p in info["image_files"] if p.lower().endswith(".png")]
-    lines.append(f"Number of PNG files found (depth <= 3): {len(png_files)}")
+    lines.append(f"Number of PNG files found: {len(png_files)}")
     if png_files:
         folder_counts = Counter(os.path.relpath(os.path.dirname(p), info["root"]) for p in png_files)
         lines.append(f"Number of image parent folders: {len(folder_counts)}")
@@ -368,7 +368,7 @@ def _format_vin_section(info: dict[str, Any] | None) -> list[str]:
         lines.append("No image files found within depth 3.")
     else:
         ext_counts = Counter(os.path.splitext(p)[1].lower() for p in info["image_files"])
-        lines.append(f"Total image files found (depth <= 3): {len(info['image_files'])}")
+        lines.append(f"Total image files found: {len(info['image_files'])}")
         lines.append(f"Image extensions with counts: {dict(ext_counts)}")
         example_img = info["image_files"][0]
         lines.append(f"Example image path: {example_img}")
