@@ -13,7 +13,10 @@ local:
 kaggle:
   nih_raw: /kaggle/input/datasets/nih-chest-xrays/data
   vin_raw: /kaggle/input/datasets/xhlulu/vinbigdata-chest-xray-resized-png-256x256
-  nih_224: /kaggle/input/PLACEHOLDER_NIH_224
-  vin_224: /kaggle/input/PLACEHOLDER_VIN_224
-  work_dir: /kaggle/working/work
+  nih_224: /kaggle/input/datasets/anurudhshrestha/p60-nih-224/p60-nih-224/nih_224.npy
+  nih_index: /kaggle/input/datasets/anurudhshrestha/p60-nih-224/p60-nih-224/nih_index.csv
+  vin_224: /kaggle/input/datasets/anurudhshrestha/p60-nih-224/p60-vin-224/vin_224.npy
+  vin_index: /kaggle/input/datasets/anurudhshrestha/p60-nih-224/p60-vin-224/vin_index.csv
+  vin_boxes: /kaggle/input/datasets/anurudhshrestha/p60-nih-224/p60-vin-224/vin_boxes_224.json
+  work_dir: /kaggle/working
   results_dir: /kaggle/working/results
