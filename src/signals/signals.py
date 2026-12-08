@@ -180,6 +180,23 @@ def resolve_shared_target_cam_indices(probs_14: np.ndarray) -> dict[str, list[in
     return indices_by_target
 
 
+def _spearman_batched_on_device(
+    a_cpu: torch.Tensor,
+    b_cpu: torch.Tensor,
+    device: torch.device,
+    row_batch_size: int = 64,
+) -> torch.Tensor:
+    """Compute vectorized Spearman row-wise on ``device`` while keeping tensors on CPU."""
+    n = a_cpu.shape[0]
+    parts: list[torch.Tensor] = []
+    for s in range(0, n, row_batch_size):
+        a_dev = a_cpu[s : s + row_batch_size].to(device)
+        b_dev = b_cpu[s : s + row_batch_size].to(device)
+        parts.append(spearman_torch(a_dev, b_dev).cpu())
+        del a_dev, b_dev
+    return torch.cat(parts, dim=0)
+
+
 def compute_signals_for_batch(
     model: torch.nn.Module,
     images_uint8: np.ndarray,
@@ -194,85 +211,102 @@ def compute_signals_for_batch(
     model.eval()
     n_imgs = len(images_uint8)
     target_names = list(SHARED_TARGETS.keys())
+    cpu_device = torch.device("cpu")
 
-    x_norm = normalize_uint8_batch(images_uint8, device=device)
+    # Keep full normalized and perturbed tensors on CPU; stream only batch_size slices to GPU.
+    x_norm_cpu = normalize_uint8_batch(images_uint8, device=cpu_device)
 
     if probs_14 is None:
         probs_chunks: list[np.ndarray] = []
         with torch.no_grad():
             for s in range(0, n_imgs, batch_size):
-                probs_chunks.append(torch.sigmoid(model(x_norm[s : s + batch_size])).cpu().numpy())
+                xb = x_norm_cpu[s : s + batch_size].to(device)
+                probs_chunks.append(torch.sigmoid(model(xb)).cpu().numpy())
+                del xb
         probs_14 = np.concatenate(probs_chunks, axis=0)
 
     cam_idx_map = resolve_shared_target_cam_indices(probs_14)
 
-    noise_02 = torch.empty_like(x_norm)
-    noise_05 = torch.empty_like(x_norm)
+    noise_02 = torch.empty_like(x_norm_cpu)
+    noise_05 = torch.empty_like(x_norm_cpu)
     for i, row_id in enumerate(npy_rows):
         gen = torch.Generator(device="cpu").manual_seed(42 + int(row_id))
-        n1 = torch.randn(x_norm.shape[1:], generator=gen, dtype=torch.float32) * 0.02
-        n2 = torch.randn(x_norm.shape[1:], generator=gen, dtype=torch.float32) * 0.05
-        noise_02[i] = n1.to(device)
-        noise_05[i] = n2.to(device)
+        n1 = torch.randn(x_norm_cpu.shape[1:], generator=gen, dtype=torch.float32) * 0.02
+        n2 = torch.randn(x_norm_cpu.shape[1:], generator=gen, dtype=torch.float32) * 0.05
+        noise_02[i] = n1
+        noise_05[i] = n2
 
-    x_p1 = x_norm + noise_02
-    x_p2 = x_norm + noise_05
-    x_p3 = x_norm * 1.05
+    x_p1_cpu = x_norm_cpu + noise_02
+    x_p2_cpu = x_norm_cpu + noise_05
+    x_p3_cpu = x_norm_cpu * 1.05
+    del noise_02, noise_05
 
     exp_gc = CamExplainer(model, method="gradcampp")
     exp_hr = CamExplainer(model, method="hirescam")
     exp_lc = CamExplainer(model, method="layercam")
 
-    def _run_cam_batched(explainer: CamExplainer, x_in: torch.Tensor, cls_list: list[int]) -> np.ndarray:
-        parts: list[np.ndarray] = []
+    def _run_cam_batched(explainer: CamExplainer, x_cpu: torch.Tensor, cls_list: list[int]) -> torch.Tensor:
+        parts: list[torch.Tensor] = []
         for s in range(0, n_imgs, batch_size):
-            parts.append(explainer(x_in[s : s + batch_size], cls_list[s : s + batch_size]))
-        return np.concatenate(parts, axis=0)
+            xb = x_cpu[s : s + batch_size].to(device)
+            maps_np = explainer(xb, cls_list[s : s + batch_size])
+            parts.append(torch.from_numpy(maps_np).reshape(len(maps_np), -1))
+            del xb, maps_np
+        return torch.cat(parts, dim=0)
 
-    maps_gc: dict[str, torch.Tensor] = {}
-    maps_hr: dict[str, torch.Tensor] = {}
-    maps_lc: dict[str, torch.Tensor] = {}
-    maps_p1: dict[str, torch.Tensor] = {}
-    maps_p2: dict[str, torch.Tensor] = {}
-    maps_p3: dict[str, torch.Tensor] = {}
+    # Finished maps stay on CPU; only GradCAM++ maps are kept across targets for discriminativeness.
+    maps_gc_cpu: dict[str, torch.Tensor] = {}
+    masks_flat_cpu = torch.from_numpy(thoracic_masks.astype(np.float32)).reshape(n_imgs, -1)
+    spearman_batch = max(1, min(64, batch_size * 2))
+
+    stability_by_target: dict[str, torch.Tensor] = {}
+    agreement_by_target: dict[str, torch.Tensor] = {}
+    localisation_by_target: dict[str, torch.Tensor] = {}
 
     for target in target_names:
         cls_list = cam_idx_map[target]
-        maps_gc[target] = torch.from_numpy(_run_cam_batched(exp_gc, x_norm, cls_list)).to(device).reshape(n_imgs, -1)
-        maps_hr[target] = torch.from_numpy(_run_cam_batched(exp_hr, x_norm, cls_list)).to(device).reshape(n_imgs, -1)
-        maps_lc[target] = torch.from_numpy(_run_cam_batched(exp_lc, x_norm, cls_list)).to(device).reshape(n_imgs, -1)
-        maps_p1[target] = torch.from_numpy(_run_cam_batched(exp_gc, x_p1, cls_list)).to(device).reshape(n_imgs, -1)
-        maps_p2[target] = torch.from_numpy(_run_cam_batched(exp_gc, x_p2, cls_list)).to(device).reshape(n_imgs, -1)
-        maps_p3[target] = torch.from_numpy(_run_cam_batched(exp_gc, x_p3, cls_list)).to(device).reshape(n_imgs, -1)
+        mgc = _run_cam_batched(exp_gc, x_norm_cpu, cls_list)
+        mhr = _run_cam_batched(exp_hr, x_norm_cpu, cls_list)
+        mlc = _run_cam_batched(exp_lc, x_norm_cpu, cls_list)
+        mp1 = _run_cam_batched(exp_gc, x_p1_cpu, cls_list)
+        mp2 = _run_cam_batched(exp_gc, x_p2_cpu, cls_list)
+        mp3 = _run_cam_batched(exp_gc, x_p3_cpu, cls_list)
 
-    masks_flat = torch.from_numpy(thoracic_masks.astype(np.float32)).to(device).reshape(n_imgs, -1)
+        s1 = _spearman_batched_on_device(mgc, mp1, device=device, row_batch_size=spearman_batch)
+        s2 = _spearman_batched_on_device(mgc, mp2, device=device, row_batch_size=spearman_batch)
+        s3 = _spearman_batched_on_device(mgc, mp3, device=device, row_batch_size=spearman_batch)
+        stability_by_target[target] = torch.nanmean(torch.stack([s1, s2, s3], dim=1), dim=1)
+        del mp1, mp2, mp3
 
-    rows: list[dict[str, Any]] = []
-    for target in target_names:
-        mgc = maps_gc[target]
-        mhr = maps_hr[target]
-        mlc = maps_lc[target]
-
-        s1 = spearman_torch(mgc, maps_p1[target])
-        s2 = spearman_torch(mgc, maps_p2[target])
-        s3 = spearman_torch(mgc, maps_p3[target])
-        stability = torch.nanmean(torch.stack([s1, s2, s3], dim=1), dim=1)
-
-        a12 = spearman_torch(mgc, mhr)
-        a13 = spearman_torch(mgc, mlc)
-        a23 = spearman_torch(mhr, mlc)
-        agreement = torch.nanmean(torch.stack([a12, a13, a23], dim=1), dim=1)
+        a12 = _spearman_batched_on_device(mgc, mhr, device=device, row_batch_size=spearman_batch)
+        a13 = _spearman_batched_on_device(mgc, mlc, device=device, row_batch_size=spearman_batch)
+        a23 = _spearman_batched_on_device(mhr, mlc, device=device, row_batch_size=spearman_batch)
+        agreement_by_target[target] = torch.nanmean(torch.stack([a12, a13, a23], dim=1), dim=1)
+        del mhr, mlc
 
         mgc_sum = mgc.sum(dim=1)
         loc = torch.where(
             mgc_sum > 1e-12,
-            (mgc * masks_flat).sum(dim=1) / mgc_sum.clamp(min=1e-12),
+            (mgc * masks_flat_cpu).sum(dim=1) / mgc_sum.clamp(min=1e-12),
             torch.zeros_like(mgc_sum),
         )
-        loc = torch.clamp(loc, 0.0, 1.0)
+        localisation_by_target[target] = torch.clamp(loc, 0.0, 1.0)
+        maps_gc_cpu[target] = mgc
 
+    exp_gc.release()
+    exp_hr.release()
+    exp_lc.release()
+    del x_norm_cpu, x_p1_cpu, x_p2_cpu, x_p3_cpu
+
+    rows: list[dict[str, Any]] = []
+    for target in target_names:
+        mgc = maps_gc_cpu[target]
         other_corrs = [
-            spearman_torch(mgc, maps_gc[other]) for other in target_names if other != target
+            _spearman_batched_on_device(
+                mgc, maps_gc_cpu[other], device=device, row_batch_size=spearman_batch
+            )
+            for other in target_names
+            if other != target
         ]
         other_stack = torch.stack(other_corrs, dim=1)
         all_nan = torch.isnan(other_stack).all(dim=1)
@@ -284,10 +318,10 @@ def compute_signals_for_batch(
         max_other = safe_stack.max(dim=1).values
         disc = torch.where(all_nan, torch.full_like(max_other, float("nan")), 1.0 - max_other)
 
-        stab_np = stability.cpu().numpy()
-        agr_np = agreement.cpu().numpy()
-        loc_np = loc.cpu().numpy()
-        disc_np = disc.cpu().numpy()
+        stab_np = stability_by_target[target].numpy()
+        agr_np = agreement_by_target[target].numpy()
+        loc_np = localisation_by_target[target].numpy()
+        disc_np = disc.numpy()
 
         for i in range(n_imgs):
             rows.append(

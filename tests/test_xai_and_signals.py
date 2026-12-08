@@ -286,3 +286,107 @@ def test_run_lime_shap_pipeline_and_resume(tmp_path, monkeypatch) -> None:
     )
     assert calls["count"] == 1
     assert len(pd.read_csv(out_csv_resumed)) == 4
+
+
+def test_cam_explainer_releases_hooks_and_grads_between_batches() -> None:
+    model = TinyConvNet(num_classes=14).eval()
+    xb = torch.randn(3, 3, 224, 224)
+
+    for method in ("gradcampp", "hirescam", "layercam"):
+        explainer = CamExplainer(model, method=method)
+        _ = explainer(xb, [0, 1, 2])
+        for mod in model.modules():
+            assert len(mod._forward_hooks) == 0
+            assert len(mod._backward_hooks) == 0
+        for p in model.parameters():
+            assert p.grad is None
+
+    rng = np.random.default_rng(42)
+    imgs_u8 = rng.integers(0, 256, size=(3, 224, 224), dtype=np.uint8)
+    masks = np.ones((3, 224, 224), dtype=np.float32)
+    _ = compute_signals_for_batch(
+        model=model,
+        images_uint8=imgs_u8,
+        image_ids=["i0", "i1", "i2"],
+        npy_rows=[0, 1, 2],
+        thoracic_masks=masks,
+        batch_size=2,
+    )
+    for mod in model.modules():
+        assert len(mod._forward_hooks) == 0
+    for p in model.parameters():
+        assert p.grad is None
+
+
+def test_run_signals_default_batch_size_by_model(tmp_path, monkeypatch) -> None:
+    import src.signals.run_signals as run_signals_mod
+
+    assert run_signals_mod.MODEL_DEFAULT_BATCH_SIZE["swin"] == 16
+    assert run_signals_mod.MODEL_DEFAULT_BATCH_SIZE["densenet"] == 32
+
+    seen_batches: list[int] = []
+    vin_npy = tmp_path / "vin_224.npy"
+    vin_idx = tmp_path / "vin_index.csv"
+    results_dir = tmp_path / "results"
+    (results_dir / "subsets").mkdir(parents=True)
+    np.save(vin_npy, np.zeros((4, 224, 224), dtype=np.uint8))
+    pd.DataFrame({"image_id": [f"v_{i}" for i in range(4)], "npy_row": list(range(4))}).to_csv(
+        vin_idx, index=False
+    )
+    pd.DataFrame({"image_id": [f"v_{i}" for i in range(4)]}).to_csv(
+        results_dir / "subsets" / "A.csv", index=False
+    )
+    fake_paths = {
+        "vin_224": str(vin_npy),
+        "vin_index": str(vin_idx),
+        "work_dir": str(tmp_path),
+        "results_dir": str(results_dir),
+    }
+
+    class _DummySeg(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.dummy = nn.Parameter(torch.zeros(1))
+
+    monkeypatch.setattr(run_signals_mod, "load_paths", lambda profile=None: fake_paths)
+    monkeypatch.setattr(
+        run_signals_mod,
+        "load_model_from_checkpoint",
+        lambda run_name, results_dir=None, device=None: (TinyConvNet(num_classes=14).eval(), {}),
+    )
+    monkeypatch.setattr(run_signals_mod, "load_thoracic_segmenter", lambda device=None: _DummySeg())
+    monkeypatch.setattr(
+        run_signals_mod,
+        "predict_thoracic_masks",
+        lambda imgs_u8, seg_model, batch_size=32: seen_batches.append(batch_size)
+        or np.ones_like(imgs_u8, dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        run_signals_mod,
+        "compute_signals_for_batch",
+        lambda model, images_uint8, image_ids, npy_rows, thoracic_masks, batch_size=32: seen_batches.append(
+            batch_size
+        )
+        or pd.DataFrame(
+            [
+                {
+                    "image_id": img_id,
+                    "target": t,
+                    "stability": 0.5,
+                    "agreement": 0.5,
+                    "localisation": 0.5,
+                    "discriminativeness": 0.5,
+                }
+                for img_id in image_ids
+                for t in SHARED_TARGETS
+            ]
+        ),
+    )
+
+    run_signals_mod.run_signals_pipeline(model_key="swin", chunk_size=4)
+    assert seen_batches == [16, 16]
+
+    seen_batches.clear()
+    (results_dir / "signals" / "chunk_swin_000.csv.gz").unlink()
+    run_signals_mod.run_signals_pipeline(model_key="swin", chunk_size=4, batch_size=8)
+    assert seen_batches == [8, 8]

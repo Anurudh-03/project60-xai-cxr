@@ -42,16 +42,27 @@ MODEL_FLAG_TO_RUN = {
     "swin": "swin_tiny",
 }
 
+MODEL_DEFAULT_BATCH_SIZE = {
+    "densenet": 32,
+    "swin": 16,
+}
+
 
 def run_signals_pipeline(
     model_key: str = "densenet",
     limit: int | None = None,
     sanity: bool = False,
     chunk_size: int = 250,
-    batch_size: int = 32,
+    batch_size: int | None = None,
     profile: str | None = None,
 ) -> Path | None:
     """Execute signal computation (or sanity check) on subset A."""
+    effective_batch_size = (
+        MODEL_DEFAULT_BATCH_SIZE[model_key] if batch_size is None else int(batch_size)
+    )
+    if effective_batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {effective_batch_size}.")
+
     paths = load_paths(profile=profile)
     results_dir = Path(paths["results_dir"])
     subset_a_path = results_dir / "subsets" / "A.csv"
@@ -84,11 +95,24 @@ def run_signals_pipeline(
         n_san = min(50, len(merged))
         rows = merged["npy_row"].iloc[:n_san].astype(int).to_numpy()
         imgs_u8 = np.array(vin_arr[rows], copy=True)
-        x_norm = normalize_uint8_batch(imgs_u8, device=device)
+        x_norm_cpu = normalize_uint8_batch(imgs_u8, device=torch.device("cpu"))
+        prob_parts: list[np.ndarray] = []
         with torch.no_grad():
-            probs = torch.sigmoid(model(x_norm)).cpu().numpy()
+            for s in range(0, n_san, effective_batch_size):
+                xb = x_norm_cpu[s : s + effective_batch_size].to(device)
+                prob_parts.append(torch.sigmoid(model(xb)).cpu().numpy())
+                del xb
+        probs = np.concatenate(prob_parts, axis=0)
         top_classes = np.argmax(probs, axis=1).tolist()
-        mean_rho = sanity_check_randomisation(model, x_norm, top_classes, method="gradcampp")
+        mean_rho = sanity_check_randomisation(
+            model,
+            x_norm_cpu,
+            top_classes,
+            method="gradcampp",
+            batch_size=effective_batch_size,
+        )
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         print(
             f"Randomisation sanity check ({run_name}, N={n_san}): "
             f"mean Spearman correlation = {mean_rho:.4f}"
@@ -118,15 +142,21 @@ def run_signals_pipeline(
 
         rows_np = sub["npy_row"].astype(int).to_numpy()
         imgs_u8 = np.array(vin_arr[rows_np], copy=True)
-        masks = predict_thoracic_masks(imgs_u8, seg_model=seg_model, batch_size=batch_size)
+        masks = predict_thoracic_masks(
+            imgs_u8, seg_model=seg_model, batch_size=effective_batch_size
+        )
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         chunk_df = compute_signals_for_batch(
             model=model,
             images_uint8=imgs_u8,
             image_ids=sub["image_id"].astype(str).tolist(),
             npy_rows=rows_np.tolist(),
             thoracic_masks=masks,
-            batch_size=batch_size,
+            batch_size=effective_batch_size,
         )
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         tmp_file = chunk_file.with_suffix(".csv.gz.tmp")
         chunk_df.to_csv(tmp_file, index=False, compression="gzip")
         tmp_file.replace(chunk_file)
@@ -152,7 +182,12 @@ def main() -> None:
         help="Run weight-randomisation sanity check on 50 images and print mean Spearman.",
     )
     parser.add_argument("--chunk-size", type=int, default=250)
-    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="CAM/segmentation batch size (default: 32 for densenet, 16 for swin).",
+    )
     parser.add_argument("--profile", type=str, default=None)
     args = parser.parse_args()
 

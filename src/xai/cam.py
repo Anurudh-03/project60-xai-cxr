@@ -109,19 +109,24 @@ class CamExplainer:
             self.target_layers = target_layers
             self.reshape_transform = reshape_transform
 
-        cam_cls = CAM_METHODS[key]
-        self._cam = cam_cls(
-            model=self.model,
-            target_layers=self.target_layers,
-            reshape_transform=self.reshape_transform,
-        )
+        self._cam_cls = CAM_METHODS[key]
+
+    def __enter__(self) -> "CamExplainer":
+        return self
+
+    def __exit__(self, exc_type, exc_value, exc_tb) -> None:
+        self.release()
+
+    def release(self) -> None:
+        """Clear gradients on the explained model (hooks are already released per batch)."""
+        self.model.zero_grad(set_to_none=True)
 
     def __call__(
         self,
         images_batch: torch.Tensor,
         class_indices: int | Sequence[int] | np.ndarray | torch.Tensor,
     ) -> np.ndarray:
-        """Compute min-max scaled (B, H, W) float32 CAMs for one class or per-image classes."""
+        """Compute min-max scaled (B, H, W) float32 CAMs and release hooks/graphs immediately."""
         device = next(self.model.parameters()).device
         xb = images_batch.to(device)
         batch_size = xb.shape[0]
@@ -137,8 +142,25 @@ class CamExplainer:
                 )
             targets = [ClassifierOutputTarget(c) for c in idx_list]
 
-        raw_maps = self._cam(input_tensor=xb, targets=targets)
-        return _minmax_scale_batch(raw_maps)
+        # Instantiate and release pytorch-grad-cam hooks per call so multiple explainers
+        # never leave competing hooks or retained autograd graphs (`cam.outputs`) on the model.
+        cam = self._cam_cls(
+            model=self.model,
+            target_layers=self.target_layers,
+            reshape_transform=self.reshape_transform,
+        )
+        try:
+            raw_maps = cam(input_tensor=xb, targets=targets)
+            scaled = _minmax_scale_batch(raw_maps)
+        finally:
+            if hasattr(cam, "outputs"):
+                cam.outputs = None
+            aag = getattr(cam, "activations_and_grads", None)
+            if aag is not None:
+                aag.release()
+            self.model.zero_grad(set_to_none=True)
+            del cam, xb
+        return scaled
 
     def explain_classes(
         self,
@@ -172,22 +194,46 @@ def _reinit_final_classifier(model: nn.Module, seed: int = 123) -> None:
     target_linear.reset_parameters()
 
 
+def _explain_in_batches(
+    explainer: CamExplainer,
+    images: torch.Tensor,
+    class_idx: int | Sequence[int],
+    batch_size: int | None,
+) -> np.ndarray:
+    n = len(images)
+    if batch_size is None or batch_size >= n:
+        return explainer(images, class_idx)
+    parts: list[np.ndarray] = []
+    for s in range(0, n, batch_size):
+        cls_slice = (
+            class_idx
+            if isinstance(class_idx, (int, np.integer))
+            else list(class_idx)[s : s + batch_size]
+        )
+        parts.append(explainer(images[s : s + batch_size], cls_slice))
+    return np.concatenate(parts, axis=0)
+
+
 def sanity_check_randomisation(
     model: nn.Module,
     images: torch.Tensor,
     class_idx: int | Sequence[int],
     method: str = "gradcampp",
     seed: int = 123,
+    batch_size: int | None = None,
 ) -> float:
     """Re-initialise final classifier layer and return mean Spearman vs original maps."""
     orig_explainer = CamExplainer(model, method=method)
-    orig_maps = orig_explainer(images, class_idx)
+    orig_maps = _explain_in_batches(orig_explainer, images, class_idx, batch_size=batch_size)
+    orig_explainer.release()
 
     rand_model = copy.deepcopy(model)
     rand_model.eval()
     _reinit_final_classifier(rand_model, seed=seed)
     rand_explainer = CamExplainer(rand_model, method=method)
-    rand_maps = rand_explainer(images, class_idx)
+    rand_maps = _explain_in_batches(rand_explainer, images, class_idx, batch_size=batch_size)
+    rand_explainer.release()
+    del rand_model
 
     corrs: list[float] = []
     for i in range(orig_maps.shape[0]):
