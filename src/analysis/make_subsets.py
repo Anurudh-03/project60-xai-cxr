@@ -1,7 +1,7 @@
-"""Build stratified-minimum analysis subset A (5,000) and subset B (300) from vin_index.csv.
+"""Build stratified-minimum analysis subset A (default 3,000) and subset B (300) from vin_index.csv.
 
 Selects up to 100 positive images per SHARED_TARGET (where available), fills the
-remaining slots up to 5,000 at random with seed 42, shuffles A deterministically
+remaining slots up to --size-a (default 3,000) at random with seed 42, shuffles A deterministically
 so subset B (the first 300 rows of A) is representative across targets and
 negatives, and writes results/subsets/A.csv and results/subsets/B.csv.
 
@@ -27,7 +27,7 @@ from src.config import load_paths  # noqa: E402
 from src.constants import SHARED_TARGETS  # noqa: E402
 from src.eval.predict import resolve_vin_data_paths  # noqa: E402
 
-DEFAULT_N_A = 5000
+DEFAULT_N_A = 3000
 DEFAULT_N_B = 300
 DEFAULT_MIN_POS = 100
 DEFAULT_SEED = 42
@@ -92,10 +92,10 @@ def build_subsets(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Build analysis subset A (5,000) and subset B (300) from vin_index.csv."
+        description="Build analysis subset A (default 3,000) and subset B (300) from vin_index.csv."
     )
     parser.add_argument("--profile", type=str, default=None)
-    parser.add_argument("--n-a", type=int, default=DEFAULT_N_A)
+    parser.add_argument("--size-a", type=int, default=DEFAULT_N_A)
     parser.add_argument("--n-b", type=int, default=DEFAULT_N_B)
     parser.add_argument("--min-pos", type=int, default=DEFAULT_MIN_POS)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
@@ -107,7 +107,7 @@ def main() -> None:
 
     subset_a, subset_b, subset_a_full = build_subsets(
         vin_df,
-        n_a=args.n_a,
+        n_a=args.size_a,
         n_b=args.n_b,
         min_pos_per_target=args.min_pos,
         seed=args.seed,
