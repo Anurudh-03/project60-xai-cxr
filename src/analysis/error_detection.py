@@ -113,6 +113,42 @@ def build_error_detection_dataframe(
     return df.reset_index(drop=True)
 
 
+def build_logistic_pipeline(feature_cols: list[str], seed: int = 42) -> Pipeline:
+    """Construct the fold-level imputation + scaling + target one-hot + logistic pipeline."""
+    pre = ColumnTransformer(
+        transformers=[
+            (
+                "num",
+                Pipeline(
+                    [
+                        ("imputer", SimpleImputer(strategy="median")),
+                        ("scaler", StandardScaler()),
+                    ]
+                ),
+                feature_cols,
+            ),
+            (
+                "cat",
+                OneHotEncoder(sparse_output=False, handle_unknown="ignore"),
+                ["target"],
+            ),
+        ]
+    )
+    return Pipeline(
+        [
+            ("pre", pre),
+            (
+                "lr",
+                LogisticRegression(
+                    class_weight="balanced",
+                    max_iter=1000,
+                    random_state=seed,
+                ),
+            ),
+        ]
+    )
+
+
 def _fit_oof_logistic_regression(
     df: pd.DataFrame,
     feature_cols: list[str],
@@ -137,38 +173,7 @@ def _fit_oof_logistic_regression(
             oof_probs[test_idx] = float(y_train[0])
             continue
 
-        pre = ColumnTransformer(
-            transformers=[
-                (
-                    "num",
-                    Pipeline(
-                        [
-                            ("imputer", SimpleImputer(strategy="median")),
-                            ("scaler", StandardScaler()),
-                        ]
-                    ),
-                    feature_cols,
-                ),
-                (
-                    "cat",
-                    OneHotEncoder(sparse_output=False, handle_unknown="ignore"),
-                    ["target"],
-                ),
-            ]
-        )
-        clf = Pipeline(
-            [
-                ("pre", pre),
-                (
-                    "lr",
-                    LogisticRegression(
-                        class_weight="balanced",
-                        max_iter=1000,
-                        random_state=seed,
-                    ),
-                ),
-            ]
-        )
+        clf = build_logistic_pipeline(feature_cols=feature_cols, seed=seed)
         clf.fit(X.iloc[train_idx], y_train)
         oof_probs[test_idx] = clf.predict_proba(X.iloc[test_idx])[:, 1]
 

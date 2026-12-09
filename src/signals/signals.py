@@ -341,6 +341,93 @@ def compute_signals_for_batch(
     )
 
 
+def compute_signals_for_single_target(
+    model: torch.nn.Module,
+    image_uint8: np.ndarray,
+    target: str,
+    thoracic_mask: np.ndarray,
+    probs_14: np.ndarray | None = None,
+    row_seed_offset: int = 0,
+) -> tuple[dict[str, float], np.ndarray]:
+    """Compute the 4 reliability signals and Grad-CAM++ map for one image and one target.
+
+    Uses the exact same definitions, fixed-seed perturbations, ``spearman_torch``,
+    ``localisation_score``, and ``discriminativeness_score`` as
+    ``compute_signals_for_batch``, while computing HiResCAM, LayerCAM, and the 3
+    perturbations only for ``target`` for faster CPU demo execution.
+    """
+    if target not in SHARED_TARGETS:
+        raise ValueError(f"Unknown target '{target}'. Expected one of {list(SHARED_TARGETS)}.")
+
+    device = next(model.parameters()).device
+    model.eval()
+    target_names = list(SHARED_TARGETS.keys())
+    x_norm = normalize_uint8_batch(image_uint8[None, :, :], device=device)
+
+    if probs_14 is None:
+        with torch.no_grad():
+            probs_14 = torch.sigmoid(model(x_norm)).cpu().numpy()
+
+    cam_idx_map = resolve_shared_target_cam_indices(probs_14)
+    target_cls = cam_idx_map[target][0]
+
+    gen = torch.Generator(device="cpu").manual_seed(42 + int(row_seed_offset))
+    n1 = (torch.randn(x_norm.shape[1:], generator=gen, dtype=torch.float32) * 0.02).unsqueeze(0).to(device)
+    n2 = (torch.randn(x_norm.shape[1:], generator=gen, dtype=torch.float32) * 0.05).unsqueeze(0).to(device)
+    x_p1 = x_norm + n1
+    x_p2 = x_norm + n2
+    x_p3 = x_norm * 1.05
+
+    exp_gc = CamExplainer(model, method="gradcampp")
+    exp_hr = CamExplainer(model, method="hirescam")
+    exp_lc = CamExplainer(model, method="layercam")
+
+    maps_gc_by_target = {t: exp_gc(x_norm, cam_idx_map[t][0])[0] for t in target_names}
+    mgc_np = maps_gc_by_target[target]
+    mhr_np = exp_hr(x_norm, target_cls)[0]
+    mlc_np = exp_lc(x_norm, target_cls)[0]
+    mp1_np = exp_gc(x_p1, target_cls)[0]
+    mp2_np = exp_gc(x_p2, target_cls)[0]
+    mp3_np = exp_gc(x_p3, target_cls)[0]
+
+    exp_gc.release()
+    exp_hr.release()
+    exp_lc.release()
+
+    mgc_f = torch.from_numpy(mgc_np.reshape(1, -1))
+    mhr_f = torch.from_numpy(mhr_np.reshape(1, -1))
+    mlc_f = torch.from_numpy(mlc_np.reshape(1, -1))
+    mp1_f = torch.from_numpy(mp1_np.reshape(1, -1))
+    mp2_f = torch.from_numpy(mp2_np.reshape(1, -1))
+    mp3_f = torch.from_numpy(mp3_np.reshape(1, -1))
+
+    stab = float(
+        torch.nanmean(
+            torch.cat(
+                [spearman_torch(mgc_f, mp1_f), spearman_torch(mgc_f, mp2_f), spearman_torch(mgc_f, mp3_f)]
+            )
+        ).item()
+    )
+    agr = float(
+        torch.nanmean(
+            torch.cat(
+                [spearman_torch(mgc_f, mhr_f), spearman_torch(mgc_f, mlc_f), spearman_torch(mhr_f, mlc_f)]
+            )
+        ).item()
+    )
+    loc = localisation_score(mgc_np, thoracic_mask)
+    disc = discriminativeness_score(
+        mgc_np, [maps_gc_by_target[other] for other in target_names if other != target]
+    )
+
+    return {
+        "stability": stab,
+        "agreement": agr,
+        "localisation": loc,
+        "discriminativeness": disc,
+    }, mgc_np
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify Spearman and signal formulas on tiny fake arrays.")
     parser.parse_args()

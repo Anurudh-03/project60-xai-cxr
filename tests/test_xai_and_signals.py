@@ -408,3 +408,33 @@ def test_swin_cam_target_layer_uses_last_block_norm1_and_spatial_grads() -> None
     assert maps.shape == (2, 224, 224)
     assert float(maps.max()) <= 1.0 + 1e-6
     assert float(maps.reshape(2, -1).std(axis=1).min()) > 0.0
+
+
+def test_compute_signals_for_single_target_matches_batch() -> None:
+    from src.signals.signals import compute_signals_for_single_target
+
+    model = TinyConvNet(num_classes=14).eval()
+    rng = np.random.default_rng(42)
+    img_u8 = rng.integers(0, 256, size=(224, 224), dtype=np.uint8)
+    mask = np.zeros((224, 224), dtype=np.float32)
+    mask[30:190, 30:190] = 1.0
+
+    batch_df = compute_signals_for_batch(
+        model=model,
+        images_uint8=img_u8[None, :, :],
+        image_ids=["img_0"],
+        npy_rows=[0],
+        thoracic_masks=mask[None, :, :],
+        batch_size=1,
+    )
+    single_dict, gc_map = compute_signals_for_single_target(
+        model=model,
+        image_uint8=img_u8,
+        target="Cardiomegaly",
+        thoracic_mask=mask,
+        row_seed_offset=0,
+    )
+    row = batch_df[batch_df["target"] == "Cardiomegaly"].iloc[0]
+    for sig in ("stability", "agreement", "localisation", "discriminativeness"):
+        assert single_dict[sig] == pytest.approx(float(row[sig]), abs=1e-5)
+    assert gc_map.shape == (224, 224)
