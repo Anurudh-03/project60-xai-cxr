@@ -3,9 +3,13 @@
 Target layers chosen for Project 60 timm models:
 - DenseNet-121 (``densenet121``): ``model.features.norm5`` (the final
   BatchNormAct2d feature map before global pooling, output shape 7x7 for 224px).
-- Swin-T (``swin_tiny_patch4_window7_224``): ``model.norm`` (the final LayerNorm
-  at the end of the last stage before head pooling), paired with
-  ``swin_reshape_transform`` to convert BHWC/BLC tokens to BCHW.
+- Swin-T (``swin_tiny_patch4_window7_224``): ``model.layers[-1].blocks[-1].norm1``
+  (the LayerNorm before WindowAttention in the last Swin block, output shape
+  (B, 7, 7, 768) NHWC), paired with ``swin_reshape_transform`` to convert
+  NHWC/BLC tokens to NCHW. (Do NOT use ``model.norm``: it sits directly before
+  global average pooling so gradients are spatially constant and zero-centered
+  LayerNorm activations collapse to all-zero maps after CAM ReLU on negative
+  predictions.)
 
 How to run:
     python -m src.xai.cam --timm-name densenet121 --method gradcampp
@@ -35,13 +39,13 @@ CAM_METHODS = {
 def swin_reshape_transform(tensor: torch.Tensor) -> torch.Tensor:
     """Convert timm Swin output tokens (B, H, W, C) or (B, L, C) to (B, C, H, W)."""
     if tensor.ndim == 4:
-        return tensor.permute(0, 3, 1, 2)
+        return tensor.permute(0, 3, 1, 2).contiguous()
     if tensor.ndim == 3:
         b, n_tokens, c = tensor.shape
         side = int(math.isqrt(n_tokens))
         if side * side != n_tokens:
             raise ValueError(f"Cannot reshape {n_tokens} tokens into a square feature map.")
-        return tensor.reshape(b, side, side, c).permute(0, 3, 1, 2)
+        return tensor.reshape(b, side, side, c).permute(0, 3, 1, 2).contiguous()
     raise ValueError(f"Expected 3D or 4D Swin tensor, got shape {tuple(tensor.shape)}.")
 
 
@@ -52,9 +56,16 @@ def resolve_cam_target_and_reshape(model: nn.Module):
     if features is not None and hasattr(features, "norm5"):
         return [features.norm5], None
 
-    # timm Swin-T: model.norm is the final LayerNorm of the last stage.
-    if hasattr(model, "layers") and hasattr(model, "norm"):
-        return [model.norm], swin_reshape_transform
+    # timm Swin-T: first LayerNorm inside the last Swin block (before WindowAttention),
+    # yielding (B, 7, 7, 768) NHWC activations and spatially varying attention gradients.
+    layers = getattr(model, "layers", None)
+    if layers is not None and len(layers) > 0:
+        last_stage = layers[-1]
+        blocks = getattr(last_stage, "blocks", None)
+        if blocks is not None and len(blocks) > 0 and hasattr(blocks[-1], "norm1"):
+            return [blocks[-1].norm1], swin_reshape_transform
+        if hasattr(model, "norm"):
+            return [model.norm], swin_reshape_transform
 
     # Generic fallback (for timm EfficientNet or small test ConvNets): last Conv2d.
     last_conv: nn.Module | None = None

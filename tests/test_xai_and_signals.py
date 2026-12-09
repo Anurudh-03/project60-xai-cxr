@@ -390,3 +390,21 @@ def test_run_signals_default_batch_size_by_model(tmp_path, monkeypatch) -> None:
     (results_dir / "signals" / "chunk_swin_000.csv.gz").unlink()
     run_signals_mod.run_signals_pipeline(model_key="swin", chunk_size=4, batch_size=8)
     assert seen_batches == [8, 8]
+
+
+def test_swin_cam_target_layer_uses_last_block_norm1_and_spatial_grads() -> None:
+    from src.models.factory import create_model
+    from src.xai.cam import resolve_cam_target_and_reshape
+
+    swin = create_model("swin_tiny_patch4_window7_224", num_classes=14, pretrained=False).eval()
+    layers, reshape_fn = resolve_cam_target_and_reshape(swin)
+    assert layers[0] is swin.layers[-1].blocks[-1].norm1
+    assert layers[0] is not swin.norm
+    assert reshape_fn is not None
+
+    xb = torch.randn(2, 3, 224, 224)
+    exp = CamExplainer(swin, method="gradcampp")
+    maps = exp(xb, [0, 3])
+    assert maps.shape == (2, 224, 224)
+    assert float(maps.max()) <= 1.0 + 1e-6
+    assert float(maps.reshape(2, -1).std(axis=1).min()) > 0.0
