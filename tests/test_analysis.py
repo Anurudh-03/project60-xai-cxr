@@ -139,3 +139,297 @@ def test_error_detection_cli_pipeline_writes_all_outputs(tmp_path, monkeypatch) 
     assert rc_out.is_file()
     assert fig_out.is_file()
     assert fig_out.stat().st_size > 0
+
+
+def test_localisation_metrics_missing_boxes_stop_and_pipeline(tmp_path, monkeypatch) -> None:
+    import src.analysis.localisation as loc_mod
+    from src.constants import SHARED_TARGETS
+    from tests.test_xai_and_signals import TinyConvNet
+
+    mask = loc_mod.boxes_to_union_mask([[2.0, 2.0, 6.0, 6.0]], height=10, width=10)
+    cam_in = np.zeros((10, 10), dtype=np.float32)
+    cam_in[3, 3] = 1.0
+    assert loc_mod.pointing_game_hit(cam_in, mask) == 1.0
+    assert loc_mod.box_energy_ratio(cam_in, mask) == pytest.approx(1.0)
+
+    cam_out = np.zeros((10, 10), dtype=np.float32)
+    cam_out[9, 9] = 3.0
+    cam_out[3, 3] = 1.0
+    assert loc_mod.pointing_game_hit(cam_out, mask) == 0.0
+    assert loc_mod.box_energy_ratio(cam_out, mask) == pytest.approx(0.25)
+    assert loc_mod.pointing_game_hit(np.zeros((10, 10)), mask) == 0.0
+
+    # Stop cleanly if vin_boxes_224.json is missing.
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True)
+    monkeypatch.setattr(
+        loc_mod,
+        "load_paths",
+        lambda profile=None: {
+            "vin_224": str(tmp_path / "vin_224.npy"),
+            "vin_index": str(tmp_path / "vin_index.csv"),
+            "vin_boxes": str(tmp_path / "missing_boxes.json"),
+            "work_dir": str(tmp_path),
+            "results_dir": str(results_dir),
+        },
+    )
+    with pytest.raises(SystemExit):
+        loc_mod.run_localisation_pipeline(n_boot=20)
+
+    # Full localisation pipeline on tiny fake data.
+    rng = np.random.default_rng(42)
+    vin_npy = tmp_path / "vin_224.npy"
+    vin_idx = tmp_path / "vin_index.csv"
+    boxes_json = tmp_path / "vin_boxes_224.json"
+    (results_dir / "subsets").mkdir(parents=True)
+
+    np.save(vin_npy, rng.integers(0, 256, size=(3, 224, 224), dtype=np.uint8))
+    vin_rows = []
+    boxes = {}
+    for i in range(3):
+        row = {"image_id": f"v_{i}", "npy_row": i}
+        for t in SHARED_TARGETS:
+            row[t] = 1 if (t == "Cardiomegaly" and i < 2) else 0
+        vin_rows.append(row)
+    boxes["v_0"] = {"Cardiomegaly": [[40.0, 40.0, 180.0, 180.0]]}
+    boxes["v_1"] = {"Cardiomegaly": [[50.0, 50.0, 170.0, 170.0]]}
+
+    pd.DataFrame(vin_rows).to_csv(vin_idx, index=False)
+    pd.DataFrame({"image_id": ["v_0", "v_1", "v_2"]}).to_csv(
+        results_dir / "subsets" / "A.csv", index=False
+    )
+    boxes_json.write_text(json.dumps(boxes), encoding="utf-8")
+
+    monkeypatch.setattr(
+        loc_mod,
+        "load_paths",
+        lambda profile=None: {
+            "vin_224": str(vin_npy),
+            "vin_index": str(vin_idx),
+            "vin_boxes": str(boxes_json),
+            "work_dir": str(tmp_path),
+            "results_dir": str(results_dir),
+        },
+    )
+    monkeypatch.setattr(
+        loc_mod,
+        "load_model_from_checkpoint",
+        lambda run_name, results_dir=None, device=None: (TinyConvNet(num_classes=14).eval(), {}),
+    )
+    table_out, fig_out = loc_mod.run_localisation_pipeline(batch_size=2, n_boot=30, seed=42)
+    assert table_out.is_file()
+    assert fig_out.is_file()
+    loc_df = pd.read_csv(table_out)
+    assert set(loc_df["target"]) == {"Cardiomegaly", "OVERALL"}
+    assert set(loc_df["method"]) == {"Grad-CAM++", "HiResCAM", "LayerCAM"}
+
+
+def test_summaries_and_make_figures_pipeline(tmp_path, monkeypatch) -> None:
+    import matplotlib.pyplot as plt
+    import scripts.make_figures as mf_mod
+    import src.analysis.summaries as sum_mod
+    from src.constants import SHARED_TARGETS
+
+    results_dir = tmp_path / "results"
+    (results_dir / "signals").mkdir(parents=True)
+    (results_dir / "tables").mkdir(parents=True)
+    (results_dir / "figures").mkdir(parents=True)
+
+    targets = list(SHARED_TARGETS.keys())[:3]
+    dn_rows = []
+    sw_rows = []
+    for i in range(6):
+        for t in targets:
+            dn_rows.append(
+                {
+                    "image_id": f"img_{i}",
+                    "target": t,
+                    "stability": np.nan if i == 0 else 0.7,
+                    "agreement": 0.6,
+                    "localisation": 0.5,
+                    "discriminativeness": 0.4,
+                }
+            )
+    for i in range(4):
+        for t in targets:
+            sw_rows.append(
+                {
+                    "image_id": f"img_{i}",
+                    "target": t,
+                    "stability": 0.65,
+                    "agreement": 0.55,
+                    "localisation": 0.45,
+                    "discriminativeness": 0.35,
+                }
+            )
+    ls_rows = [
+        {
+            "image_id": f"img_{i}",
+            "target": targets[0],
+            "spearman_lime_gc": 0.3,
+            "spearman_shap_gc": 0.4,
+            "spearman_lime_shap": 0.25,
+            "iou_lime_gc": 0.2,
+            "iou_shap_gc": 0.35,
+            "iou_lime_shap": 0.15,
+            "seconds_lime": 1.0,
+            "seconds_shap": 0.5,
+        }
+        for i in range(4)
+    ]
+
+    pd.DataFrame(dn_rows).to_csv(results_dir / "signals" / "signals_A.csv.gz", index=False, compression="gzip")
+    pd.DataFrame(sw_rows).to_csv(results_dir / "signals" / "signals_A_swin.csv.gz", index=False, compression="gzip")
+    pd.DataFrame(ls_rows).to_csv(results_dir / "signals" / "lime_shap_B.csv.gz", index=False, compression="gzip")
+
+    monkeypatch.setattr(sum_mod, "load_paths", lambda profile=None: {"results_dir": str(results_dir)})
+    saved_sum = sum_mod.run_summaries_pipeline()
+    assert set(saved_sum.keys()) == {"agreement_summary", "arch_comparison", "lime_shap_agreement"}
+
+    ag = pd.read_csv(saved_sum["agreement_summary"])
+    overall_ag = ag[ag["target"] == "OVERALL"].iloc[0]
+    assert overall_ag["stability_mean"] == pytest.approx(0.7)
+    assert overall_ag["stability_n_valid"] == 15  # 3 NaNs were NOT filled with 0
+
+    arch = pd.read_csv(saved_sum["arch_comparison"])
+    assert (arch["n_images"] == 4).all()  # strictly restricted to shared 4 images
+
+    ls = pd.read_csv(saved_sum["lime_shap_agreement"])
+    assert len(ls) == 3
+
+    # Build remaining fake tables & overlays.png so make_figures renders all F1-F6.
+    auroc_rows = []
+    for t in targets:
+        for ds, base in (("nih_test", 0.85), ("vinbigdata", 0.78)):
+            auroc_rows.append(
+                {
+                    "target": t,
+                    "model": "ensemble",
+                    "dataset": ds,
+                    "auroc": base,
+                    "ci_low": base - 0.02,
+                    "ci_high": base + 0.02,
+                }
+            )
+    pd.DataFrame(auroc_rows).to_csv(results_dir / "tables" / "internal_vs_external_auroc.csv", index=False)
+    pd.DataFrame(
+        [
+            {"model": m, "features": m, "auroc": 0.6 + 0.03 * k, "ci_low": 0.58, "ci_high": 0.9}
+            for k, m in enumerate(["M0", "M1", "M2"])
+        ]
+    ).to_csv(results_dir / "tables" / "error_detection_pooled.csv", index=False)
+    pd.DataFrame(
+        [
+            {"model": "M0", "model_role": "baseline", "features": "margin", "coverage": c, "error_rate": 0.2 * c}
+            for c in (1.0, 0.5, 0.2)
+        ]
+    ).to_csv(results_dir / "tables" / "risk_coverage.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "target": t,
+                "method": "Grad-CAM++",
+                "hit_rate": 0.7,
+                "hit_ci_low": 0.6,
+                "hit_ci_high": 0.8,
+                "box_energy": 0.4,
+                "energy_ci_low": 0.3,
+                "energy_ci_high": 0.5,
+            }
+            for t in targets
+        ]
+    ).to_csv(results_dir / "tables" / "localisation.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "method": "Grad-CAM++",
+                "median_seconds": 0.02,
+                "iqr_seconds": 0.01,
+                "q25_seconds": 0.015,
+                "q75_seconds": 0.025,
+                "mean_seconds": 0.021,
+                "n_images": 50,
+                "n_warmup": 5,
+                "gpu_name": "TestGPU",
+            }
+        ]
+    ).to_csv(results_dir / "tables" / "runtime.csv", index=False)
+
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1])
+    fig.savefig(results_dir / "figures" / "overlays.png")
+    plt.close(fig)
+
+    monkeypatch.setattr(mf_mod, "load_paths", lambda profile=None: {"results_dir": str(results_dir)})
+    figs = mf_mod.run_make_figures()
+    assert len(figs) == 6
+    for fname in (
+        "F1_internal_vs_external.png",
+        "F2_error_detection.png",
+        "F3_risk_coverage.png",
+        "F4_localisation.png",
+        "F5_runtime.png",
+        "F6_overlays.png",
+    ):
+        assert (results_dir / "figures" / fname).is_file()
+
+
+def test_benchmark_runtime_on_cpu_tiny(tmp_path, monkeypatch) -> None:
+    import scripts.benchmark_runtime as br_mod
+    from src.constants import NIH_LABELS
+    from tests.test_xai_and_signals import TinyConvNet
+
+    rng = np.random.default_rng(42)
+    results_dir = tmp_path / "results"
+    (results_dir / "subsets").mkdir(parents=True)
+    nih_npy = tmp_path / "nih_224.npy"
+    vin_npy = tmp_path / "vin_224.npy"
+    nih_idx = tmp_path / "nih_index.csv"
+    vin_idx = tmp_path / "vin_index.csv"
+
+    np.save(nih_npy, rng.integers(0, 256, size=(4, 224, 224), dtype=np.uint8))
+    np.save(vin_npy, rng.integers(0, 256, size=(2, 224, 224), dtype=np.uint8))
+    pd.DataFrame(
+        [{"image_id": f"n_{i}", "npy_row": i, "split": "train", **{l: 0 for l in NIH_LABELS}} for i in range(4)]
+    ).to_csv(nih_idx, index=False)
+    pd.DataFrame([{"image_id": f"v_{i}", "npy_row": i} for i in range(2)]).to_csv(vin_idx, index=False)
+    pd.DataFrame({"image_id": ["v_0", "v_1"]}).to_csv(results_dir / "subsets" / "B.csv", index=False)
+
+    fake_paths = {
+        "nih_224": str(nih_npy),
+        "nih_index": str(nih_idx),
+        "vin_224": str(vin_npy),
+        "vin_index": str(vin_idx),
+        "work_dir": str(tmp_path),
+        "results_dir": str(results_dir),
+    }
+    monkeypatch.setattr(br_mod, "load_paths", lambda profile=None: fake_paths)
+    monkeypatch.setattr(
+        br_mod,
+        "load_model_from_checkpoint",
+        lambda run_name, results_dir=None, device=None: (TinyConvNet(num_classes=14).eval(), {}),
+    )
+
+    csv_out, fig_out = br_mod.run_benchmark_pipeline(
+        n_images=2,
+        n_warmup=1,
+        ig_steps=2,
+        lime_samples=10,
+        lime_batch_size=5,
+        shap_nsamples=2,
+        n_bg=3,
+    )
+    assert csv_out.is_file()
+    assert fig_out.is_file()
+    rt = pd.read_csv(csv_out)
+    assert len(rt) == 6
+    assert set(rt["method"]) == {
+        "Grad-CAM++",
+        "HiResCAM",
+        "LayerCAM",
+        "Integrated Gradients",
+        "LIME",
+        "SHAP",
+    }
+    assert (rt["median_seconds"] >= 0.0).all()
+    assert (rt["iqr_seconds"] >= 0.0).all()
