@@ -1,0 +1,147 @@
+{
+  "runs": [
+    "densenet121",
+    "swin_tiny",
+    "efficientnet_b3"
+  ],
+  "temperatures": {
+    "densenet121": 0.8192194700241089,
+    "swin_tiny": 0.7936571836471558,
+    "efficientnet_b3": 0.8001461625099182
+  },
+  "thresholds": {
+    "Atelectasis": 0.097139872610569,
+    "Cardiomegaly": 0.018559517338871956,
+    "Consolidation": 0.040447477251291275,
+    "Infiltration": 0.12936066091060638,
+    "Nodule/Mass": 0.04003715142607689,
+    "Pleural effusion": 0.0748709961771965,
+    "Pleural thickening": 0.027030540630221367,
+    "Pneumothorax": 0.02362927794456482,
+    "Pulmonary fibrosis": 0.01897352933883667
+  },
+  "val_ece": {
+    "densenet121": {
+      "before": 0.0217202252628442,
+      "after": 0.010691382578378672,
+      "per_label_before": {
+        "Atelectasis": 0.015344993181607048,
+        "Cardiomegaly": 0.021177112040348445,
+        "Effusion": 0.019026875776682453,
+        "Infiltration": 0.028649728081608473,
+        "Mass": 0.021101287447237646,
+        "Nodule": 0.01798700415040115,
+        "Pneumonia": 0.022180799589360693,
+        "Pneumothorax": 0.01924170508672955,
+        "Consolidation": 0.023439499102152084,
+        "Edema": 0.03003332566931074,
+        "Emphysema": 0.019939672041309957,
+        "Fibrosis": 0.02104813693284836,
+        "Pleural_Thickening": 0.0181658725483234,
+        "Hernia": 0.026747142031898825
+      },
+      "per_label_after": {
+        "Atelectasis": 0.022156394606647603,
+        "Cardiomegaly": 0.0070292212103146064,
+        "Effusion": 0.017325742791387242,
+        "Infiltration": 0.02570773290278795,
+        "Mass": 0.009750628946951927,
+        "Nodule": 0.01514475151128572,
+        "Pneumonia": 0.00494173078600493,
+        "Pneumothorax": 0.004276538995919088,
+        "Consolidation": 0.004990109415700545,
+        "Edema": 0.011964033190679272,
+        "Emphysema": 0.006208502065389293,
+        "Fibrosis": 0.005004081689641048,
+        "Pleural_Thickening": 0.003826538699640468,
+        "Hernia": 0.011353349284951674
+      }
+    },
+    "swin_tiny": {
+      "before": 0.024000321821945537,
+      "after": 0.009270051985374216,
+      "per_label_before": {
+        "Atelectasis": 0.0187013965931418,
+        "Cardiomegaly": 0.022635406222298093,
+        "Effusion": 0.02063349344466709,
+        "Infiltration": 0.037865138293361876,
+        "Mass": 0.028546821738210916,
+        "Nodule": 0.017229120843302862,
+        "Pneumonia": 0.022155284547352234,
+        "Pneumothorax": 0.018408094114142168,
+        "Consolidation": 0.02461936223462926,
+        "Edema": 0.03204107180085458,
+        "Emphysema": 0.02210793045826979,
+        "Fibrosis": 0.02342432845428307,
+        "Pleural_Thickening": 0.023449101035040526,
+        "Hernia": 0.02418795572768332
+      },
+      "per_label_after": {
+        "Atelectasis": 0.024336657550742276,
+        "Cardiomegaly": 0.007132174790303251,
+        "Effusion": 0.014364246868759535,
+        "Infiltration": 0.012968294904448311,
+        "Mass": 0.005713900951018121,
+        "Nodule": 0.017975952053703857,
+        "Pneumonia": 0.0031513892173923638,
+        "Pneumothorax": 0.005426863819828243,
+        "Consolidation": 0.004881034702197994,
+        "Edema": 0.011589044479395155,
+        "Emphysema": 0.005590919255263666,
+        "Fibrosis": 0.005091570412173173,
+        "Pleural_Thickening": 0.002925631302011702,
+        "Hernia": 0.008633047488001363
+      }
+    },
+    "efficientnet_b3": {
+      "before": 0.023497582617864575,
+      "after": 0.01022875436056664,
+      "per_label_before": {
+        "Atelectasis": 0.03314816867292756,
+        "Cardiomegaly": 0.020977211926261487,
+        "Effusion": 0.028003911193817736,
+        "Infiltration": 0.014135702654363954,
+        "Mass": 0.019872322302969567,
+        "Nodule": 0.015743965057953384,
+        "Pneumonia": 0.02082283523712203,
+        "Pneumothorax": 0.018393461165916915,
+        "Consolidation": 0.034819277346954974,
+        "Edema": 0.025839492810011116,
+        "Emphysema": 0.02186184237081259,
+        "Fibrosis": 0.022840742038087978,
+        "Pleural_Thickening": 0.025721803759920156,
+        "Hernia": 0.02678542011298455
+      },
+      "per_label_after": {
+        "Atelectasis": 0.012077528587502804,
+        "Cardiomegaly": 0.004680665455386252,
+        "Effusion": 0.01110102573498525,
+        "Infiltration": 0.03414029948199712,
+        "Mass": 0.005573484889553697,
+        "Nodule": 0.022165460050611638,
+        "Pneumonia": 0.0027508456821086417,
+        "Pneumothorax": 0.006764500167999314,
+        "Consolidation": 0.011784898856213694,
+        "Edema": 0.00788423538928315,
+        "Emphysema": 0.006038777820114416,
+        "Fibrosis": 0.004461354432624386,
+        "Pleural_Thickening": 0.003379931197433499,
+        "Hernia": 0.010399553302119125
+      }
+    },
+    "ensemble_shared": {
+      "mean_ece": 0.010857434756660143,
+      "per_target": {
+        "Atelectasis": 0.011779602509508123,
+        "Cardiomegaly": 0.006454099342597183,
+        "Consolidation": 0.0035585615506807137,
+        "Infiltration": 0.01876645170031607,
+        "Nodule/Mass": 0.03432074546801272,
+        "Pleural effusion": 0.00920134453020444,
+        "Pleural thickening": 0.003768433539502531,
+        "Pneumothorax": 0.004894227222452225,
+        "Pulmonary fibrosis": 0.004973446946667296
+      }
+    }
+  }
+}
